@@ -91,11 +91,15 @@ class LlmConfig(PretrainedConfig):
             else:
                 llm_config.head_dim = llm_config.hidden_size // llm_config.num_attention_heads
 
-        # Determine attention type
+        # Determine attention type.
+        # Qwen3.5 uses mixed `linear_attention` / `full_attention` layer markers.
+        # We reuse the existing "mix" path by treating linear-attn layers as the
+        # non-full branch for mask selection. LinearAttention itself ignores the
+        # mask in Python eager mode, but full-attn layers still need the full mask.
         sliding_attn_layers = []
         if hasattr(llm_config, 'layer_types') and llm_config.layer_types:
-            for i in range(len(llm_config.layer_types)):
-                if llm_config.layer_types[i] == 'sliding_attention':
+            for i, layer_type in enumerate(llm_config.layer_types):
+                if layer_type in ('sliding_attention', 'linear_attention'):
                     sliding_attn_layers.append(i)
 
         if llm_config.num_hidden_layers and len(sliding_attn_layers) >= llm_config.num_hidden_layers:
