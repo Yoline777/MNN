@@ -348,6 +348,21 @@ class SmoothQuantizer:
         return targets
 
     @staticmethod
+    def is_offset_rmsnorm(op):
+        type_name = str(type(op))
+        if any(
+            t in type_name
+            for t in [
+                'GemmaRMSNorm',
+                'Qwen3_5RMSNorm',
+                'Qwen3_5MoeRMSNorm',
+                'Qwen3NextRMSNorm',
+            ]
+        ):
+            return True
+        return False
+
+    @staticmethod
     @torch.no_grad()
     def smooth_ln_fcs(ln, fcs, act_scales, alpha=0.5):
         if not isinstance(fcs, list):
@@ -372,7 +387,7 @@ class SmoothQuantizer:
             .to(dtype)
         )
 
-        if 'GemmaRMSNorm' in str(type(ln)):
+        if SmoothQuantizer.is_offset_rmsnorm(ln):
             ln.weight += 1
             ln.weight.div_(scales)
             ln.weight -= 1
@@ -396,6 +411,35 @@ class SmoothQuantizer:
         return False
 
     def _apply_scale(self, idx, module):
+        model_type = getattr(self.model.config, "model_type", "")
+        layer_type = getattr(module, "layer_type", None)
+
+        if model_type in ("qwen3_5", "qwen3_5_moe"):
+            if layer_type == "linear_attention" and hasattr(module, "linear_attn"):
+                attn_ln = module.input_layernorm
+                linear_attn = module.linear_attn
+                fcs = []
+                for name in ("in_proj_qkv", "in_proj_a", "in_proj_b", "in_proj_z"):
+                    fc = getattr(linear_attn, name, None)
+                    if fc is not None:
+                        fcs.append(fc)
+                if fcs and "linear_attn.in_proj_qkv" in self.act_scales[idx]:
+                    input_scales = self.act_scales[idx]["linear_attn.in_proj_qkv"]
+                    SmoothQuantizer.smooth_ln_fcs(attn_ln, fcs, input_scales, self.alpha)
+                return
+
+            if hasattr(module.self_attn, 'q_proj') and hasattr(module.self_attn, 'k_proj') and hasattr(module.self_attn, 'v_proj'):
+                attn_ln = module.input_layernorm
+                qkv = [
+                        module.self_attn.q_proj,
+                        module.self_attn.k_proj,
+                        module.self_attn.v_proj,
+                    ]
+                if "self_attn.q_proj" in self.act_scales[idx]:
+                    qkv_input_scales = self.act_scales[idx]["self_attn.q_proj"]
+                    SmoothQuantizer.smooth_ln_fcs(attn_ln, qkv, qkv_input_scales, self.alpha)
+                return
+
         if hasattr(module.self_attn, 'q_proj') and hasattr(module.self_attn, 'k_proj') and hasattr(module.self_attn, 'v_proj'):
             attn_ln = module.input_layernorm
             qkv = [
@@ -789,7 +833,3 @@ class SmoothQuantizer:
             json.dump(mnn, f, ensure_ascii=False, indent=4)
 
         return base_path
-
-
-
-

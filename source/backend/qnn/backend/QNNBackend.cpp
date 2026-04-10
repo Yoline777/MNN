@@ -2688,8 +2688,25 @@ int QnnBackend::getTensorIdx(const Tensor * tensor) const {
     int idx = -1;
     if (iter == mTensorMap.end()) {
         std::string tName = "QnnTensor_" + std::to_string(mTensorCounter);;
-        if (TensorUtils::getDescribe(tensor)->usage != Tensor::InsideDescribe::Usage::CONSTANT) {
-            MNN_PRINT("Tensor usage is %d.\n", (int) TensorUtils::getDescribe(tensor)->usage);
+        auto tensorDesc = TensorUtils::getDescribe(tensor);
+        if (tensorDesc->usage != Tensor::InsideDescribe::Usage::CONSTANT) {
+            const bool scalarShapeTensor =
+                (tensor->dimensions() == 0) ||
+                (tensor->dimensions() == 1 && tensor->length(0) == 1);
+            auto originDescribe = TensorUtils::getDescribeOrigin(tensor);
+            void* hostPtr = tensor->host<void>();
+            auto memObj = originDescribe->mem.get();
+            const bool hasAllocatedMem = memObj != nullptr || hostPtr != nullptr;
+            if (scalarShapeTensor && hasAllocatedMem && tensorDesc->memoryType != Tensor::InsideDescribe::MEMORY_VIRTUAL) {
+                // Promote scalar shape helper tensors to constants so QNN can treat them as such.
+                originDescribe->mContent->usage = Tensor::InsideDescribe::Usage::CONSTANT;
+                originDescribe->mContent->isMutable = false;
+            } else {
+                MNN_ERROR("QNNBackend getTensorIdx expects CONSTANT tensor but got usage=%d memoryType=%d stageMask=%u index=%d dims=%d tensor=%p regions=%zu host=%p mem=%p\n",
+                          (int)tensorDesc->usage, (int)tensorDesc->memoryType, tensorDesc->stageMask,
+                          tensorDesc->index, tensor->dimensions(), tensor, tensorDesc->regions.size(), hostPtr, memObj);
+                fflush(stdout);
+            }
         }
         #ifdef QNN_VERBOSE
         MNN_PRINT("qnn tenor usage:%d, dimension:%d\n", TensorUtils::getDescribe(tensor)->usage, tensor->dimensions());
@@ -2765,7 +2782,7 @@ Qnn_Tensor_t* QnnBackend::addExtraInput(Tensor* tensor, Qnn_DataType_t dataType)
     auto buffer = OnlineRPCBuffer::alloc(bytes);
     MNN_ASSERT(buffer != nullptr);
     buffer->zero();
-    MNN_ASSERT(buffer->bind(qnntensor->getNativeTensor(), &mRuntime->mQnnInterface, mRuntime->mQnnContextHandle));
+    MNN_ASSERT(buffer->bind(qnntensor->getNativeTensor(), const_cast<QNN_INTERFACE_VER_TYPE*>(&mRuntime->mQnnInterface), mRuntime->mQnnContextHandle));
     mExtraStateBuffers[tensor] = buffer;
     mExtraStateIoBuffers.emplace_back(buffer);
     mExtraInputs.emplace_back(qnntensor);
@@ -2782,7 +2799,7 @@ Qnn_Tensor_t* QnnBackend::addExtraOutput(Tensor* tensor, Qnn_DataType_t dataType
     MNN_ASSERT(buffer != nullptr);
     buffer->zero();
     mExtraStateIoBuffers.emplace_back(buffer);
-    MNN_ASSERT(buffer->bind(qnntensor->getNativeTensor(), &mRuntime->mQnnInterface, mRuntime->mQnnContextHandle));
+    MNN_ASSERT(buffer->bind(qnntensor->getNativeTensor(), const_cast<QNN_INTERFACE_VER_TYPE*>(&mRuntime->mQnnInterface), mRuntime->mQnnContextHandle));
     mExtraOutputs.emplace_back(qnntensor);
     CALL_QNN(mRuntime->mQnnInterface.tensorCreateGraphTensor(mQnnGraphHandle, qnntensor->getNativeTensor()));
     return qnntensor->getNativeTensor();
@@ -2937,7 +2954,7 @@ std::pair<const void*, size_t> QnnRuntime::onGetCache() {
     }
     Qnn_ContextBinarySize_t size = 0;
     CALL_QNN(mQnnInterface.contextGetBinarySize(mQnnContextHandle, &size));
-    FUNC_PRINT(size);
+    FUNC_PRINT_ALL(size, llu);
     if (0 == size) {
         return std::make_pair(nullptr, 0);
     }

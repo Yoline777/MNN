@@ -67,7 +67,7 @@ def output_qnn(args):
     }
     with open(os.path.join(args.model, "config_qnn.json"), 'w') as f:
         f.write(json.dumps(config_npu, indent = 4))
-    shutil.rmtree(args.cache_path)
+    # shutil.rmtree(args.cache_path)
 
 import time
 

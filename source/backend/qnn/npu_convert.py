@@ -4,6 +4,10 @@ import json
 import os
 import subprocess
 import json
+try:
+    import resource
+except ImportError:
+    resource = None
 post_treat = {}
 qnn_sdk = os.environ["QNN_SDK_ROOT"]
 print(qnn_sdk)
@@ -90,10 +94,30 @@ for key in post_treat["merge"]:
         if i > 0:
             libsStr+=','
         libsStr += libs[i]
-    print(os.popen(qnnContextBinaryGenerator + ' --model ' + libsStr + ' --backend '+ htp_so + ' --binary_file ' + dstname + ' --config_file ./context_config.json ' + ' --output_dir ' + cache_dir).read())
+    print('============================================================================================')
+    qnn_context_cmd = (qnnContextBinaryGenerator + ' --model ' + libsStr + ' --backend '+ htp_so
+                       + ' --binary_file ' + dstname + ' --config_file ./context_config.json '
+                       + ' --output_dir ' + cache_dir)
+    print(qnn_context_cmd)
+
+    def _with_large_stack():
+        if resource is None:
+            return
+        soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+        desired = 256 * 1024 * 1024  # 256 MB
+        if hard != resource.RLIM_INFINITY and desired > hard:
+            desired = hard
+        if soft < desired:
+            resource.setrlimit(resource.RLIMIT_STACK, (desired, hard))
+
+    result = subprocess.run(qnn_context_cmd, shell=True, text=True, capture_output=True, preexec_fn=_with_large_stack)
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.stderr:
+        print(result.stderr, end="")
+    if result.returncode != 0:
+        raise RuntimeError("qnn-context-binary-generator failed, exit code {}".format(result.returncode))
     if clean_tmp:
         for workdir in workdirs:
             os.popen("rm -rf " + workdir).read()
-
-
 

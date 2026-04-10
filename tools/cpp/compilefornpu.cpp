@@ -67,6 +67,27 @@ struct SubModuleIO {
     std::vector<std::vector<int>> replaceStates;
     int seqLen = 0;
 };
+
+static bool _isScalarIntVar(const MNN::Express::VARP& var) {
+    if (nullptr == var.get()) {
+        return false;
+    }
+    auto info = var->getInfo();
+    if (nullptr == info) {
+        return false;
+    }
+    auto typeCode = info->type.code;
+    if (typeCode != halide_type_int && typeCode != halide_type_uint) {
+        return false;
+    }
+    if (info->dim.empty()) {
+        return true;
+    }
+    if (info->dim.size() == 1 && info->dim[0] == 1) {
+        return true;
+    }
+    return false;
+}
 static void _computeTensorMask(SubModuleInfo& m, const Net* net) {
     /**Compute All SubModule's inputs and outputs*/
     // 0: not use, 1: input, 2: output, 3: mid, 4: valid output
@@ -1100,6 +1121,19 @@ int main(int argc, const char* argv[]) {
                 subInputs.emplace_back(stackes[index]);
             }
             moduleIO[i] = _getSubModuleIO(subInputs, current, bufferPair.first, bufferPair.second, srcMNN);
+            if (!current.isBreak) {
+                bool outputsScalarInt = false;
+                for (auto& outVar : moduleIO[i].outputs) {
+                    if (_isScalarIntVar(outVar)) {
+                        outputsScalarInt = true;
+                        break;
+                    }
+                }
+                if (outputsScalarInt) {
+                    current.isBreak = true;
+                    MNN_PRINT("Force moduleIndex=%d to CPU (produces scalar int helper tensors)\n", i);
+                }
+            }
             for (int j=0; j<current.outputs.size(); ++j) {
                 stackes.insert(std::make_pair(current.outputs[j], moduleIO[i].outputs[j]));
             }

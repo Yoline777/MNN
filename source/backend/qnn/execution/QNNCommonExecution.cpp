@@ -61,15 +61,26 @@ void QNNCommonExecution::setNodeName(const Op * op, const std::vector<Tensor *> 
     std::string outputTag = "O_";
 
     for (int i = 0; i < inputs.size(); i++) {
-        inputTag += std::to_string(mBackend->getTensorIdx(inputs[i]));
+        auto des = TensorUtils::getDescribe(inputs[i]);
+        if (des != nullptr && des->index >= 0) {
+            inputTag += std::to_string(des->index);
+        } else {
+            inputTag += std::to_string((uintptr_t)inputs[i]);
+        }
         inputTag += "_";
     }
 
-    for (int j = 0; j < outputs.size() - 1; j++) {
-        outputTag += std::to_string(mBackend->getTensorIdx(outputs[j]));
-        outputTag += "_";
+    for (int j = 0; j < outputs.size(); j++) {
+        auto des = TensorUtils::getDescribe(outputs[j]);
+        if (des != nullptr && des->index >= 0) {
+            outputTag += std::to_string(des->index);
+        } else {
+            outputTag += std::to_string((uintptr_t)outputs[j]);
+        }
+        if (j != outputs.size() - 1) {
+            outputTag += "_";
+        }
     }
-    outputTag += std::to_string(mBackend->getTensorIdx(outputs[outputs.size() - 1]));
 
     mNodeName = nodeNameBase + inputTag + outputTag;
 }

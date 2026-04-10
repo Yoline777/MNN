@@ -25,6 +25,9 @@ void * load_lib() {
 
 void * load_fn(const char * fn_name) {
     static void * lib = load_lib();
+    if (!lib) {
+        return nullptr;
+    }
     return dlsym(lib, fn_name);
 }
 

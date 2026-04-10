@@ -713,6 +713,7 @@ Execution* OpCommonUtils::createExecutionWithExternal(Backend* backend, const st
         } else {
 #ifdef DEBUG
             MNN_ERROR("Clone error for convolution/deconvolution, will Increase memory\n");
+            MNN_PRINT("===> [%s]\n", op->name()->c_str());
 #endif
             tmpstore.reset(new BufferStorage);
             tmpstore->storage = builder.ReleaseRaw(tmpstore->allocated_size, tmpstore->offset);

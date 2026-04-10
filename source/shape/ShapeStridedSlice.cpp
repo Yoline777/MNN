@@ -21,6 +21,7 @@ public:
         MNN_ASSERT(1 == outputs.size());
         
         Tensor *input            = inputs[0];
+        Tensor* optionalStrideInput = nullptr;
         const int inputDim = input->buffer().dimensions;
         if (inputDim <= 0 || inputDim > MNN_MAX_TENSOR_DIM) {
             return false;
@@ -84,7 +85,6 @@ public:
             ends[i] = inputShape[i];
             strides[i] = 1;
         }
-        
         // broadcast begin end stride axis param
         if (fromType == 1) {
 
@@ -131,10 +131,9 @@ public:
 
         } else if(fromType == 0) {
 
-            Tensor *strided = nullptr;
             if(inputs.size() >= 4) {
-                strided = inputs[3];
-                MNN_ASSERT(begin->buffer().dimensions == strided->buffer().dimensions);
+                optionalStrideInput = inputs[3];
+                MNN_ASSERT(begin->buffer().dimensions == optionalStrideInput->buffer().dimensions);
             }
             // deal ellipsis, expand strides info
             if (ellipsisMask > 0) {
@@ -173,8 +172,8 @@ public:
                     } else {
                         begins[i] = begin->host<int32_t>()[strideIdx];
                         ends[i] = end->host<int32_t>()[strideIdx];
-                        if(strided != nullptr) {
-                            strides[i] = strided->host<int32_t>()[strideIdx];
+                        if(optionalStrideInput != nullptr) {
+                            strides[i] = optionalStrideInput->host<int32_t>()[strideIdx];
                         }
                         beginMasksTmp[i] = beginMasks[strideIdx];
                         endMasksTmp[i] = endMasks[strideIdx];
@@ -191,16 +190,19 @@ public:
                 strideSize = inputDim;
             } else {
                 for (int i = 0; i < strideSize; i++) {
-                    begins[i] = begin->host<int>()[i];
-                    ends[i] = end->host<int>()[i];
-                    strides[i] = strided->host<int>()[i];
+                    begins[i] = begin->host<int32_t>()[i];
+                    ends[i] = end->host<int32_t>()[i];
+                    if (optionalStrideInput != nullptr) {
+                        strides[i] = optionalStrideInput->host<int32_t>()[i];
+                    } else {
+                        strides[i] = 1;
+                    }
                     if (strides[i] == 0) {
                         return false;
                     }
                 }
             }
         }
-
         int32_t beginShape[MNN_MAX_TENSOR_DIM];
         int32_t endShape[MNN_MAX_TENSOR_DIM];
         int32_t stridedShape[MNN_MAX_TENSOR_DIM];

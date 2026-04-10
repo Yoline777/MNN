@@ -51,6 +51,21 @@ class OmniQuantizer:
         self.act_dict = [defaultdict(dict) for _ in range(len(self.modules))]
 
     @staticmethod
+    def _is_offset_rmsnorm(op):
+        type_name = str(type(op))
+        if any(
+            t in type_name
+            for t in [
+                "GemmaRMSNorm",
+                "Qwen3_5RMSNorm",
+                "Qwen3_5MoeRMSNorm",
+                "Qwen3NextRMSNorm",
+            ]
+        ):
+            return True
+        return False
+
+    @staticmethod
     def get_best_device():
         if torch.backends.mps.is_available():
             return "mps"
@@ -173,15 +188,7 @@ class OmniQuantizer:
         return sanitized_kwargs
 
     def _select_layer_kwargs(self, module, inputs_kwargs):
-        """Select per-layer kwargs for mixed attention models.
-
-        Qwen3.5 mixed attention stacks two masks:
-        - index 0: full attention mask
-        - index 1: linear/sliding attention mask
-        During per-block calibration we must pass only the mask slice that
-        matches the current block type, otherwise a single Decoder block sees a
-        5D stacked mask and internal attention math becomes inconsistent.
-        """
+        """Select per-layer kwargs for mixed attention models."""
         selected_kwargs = dict(inputs_kwargs)
         attention_mask = selected_kwargs.get("attention_mask", None)
         if attention_mask is None:
@@ -194,13 +201,17 @@ class OmniQuantizer:
             layer_type = getattr(module, "layer_type", None)
             is_sliding = layer_type in ("linear_attention", "sliding_attention")
             selected_kwargs["attention_mask"] = attention_mask[int(is_sliding)]
-
         return selected_kwargs
 
     def _clear_block_kv_cache(self, block):
         """Clear KV cache on the block's attention so each calibration sample is independent."""
-        if hasattr(block, "self_attn") and hasattr(block.self_attn, "past_key_value"):
-            block.self_attn.past_key_value = None
+        if hasattr(block, "self_attn") and block.self_attn is not None:
+            if hasattr(block.self_attn, "past_key_value"):
+                block.self_attn.past_key_value = None
+            if hasattr(block.self_attn, "conv_state"):
+                block.self_attn.conv_state = None
+            if hasattr(block.self_attn, "rnn_state"):
+                block.self_attn.rnn_state = None
 
     def _safe_forward(self, x, module, module_kwargs):
         try:
@@ -361,7 +372,7 @@ class OmniQuantizer:
         with torch.no_grad():
             final_scale = torch.exp(log_scale).detach().view(-1)
 
-            if 'GemmaRMSNorm' in str(type(ln)):
+            if self._is_offset_rmsnorm(ln):
                 ln.weight += 1
                 ln.weight.div_(final_scale)
                 ln.weight -= 1
@@ -450,8 +461,8 @@ class OmniQuantizer:
         for name in named_linears:
             handles.append(named_linears[name].register_forward_hook(functools.partial(stat_io_hook, name=name)))
 
-            layer_kwargs = self._select_layer_kwargs(layer, module_kwargs)
-            sanitized_kwargs = self._sanitize_kwargs(layer_kwargs, layer)
+        layer_kwargs = self._select_layer_kwargs(layer, module_kwargs)
+        sanitized_kwargs = self._sanitize_kwargs(layer_kwargs, layer)
 
         with torch.no_grad():
             self._safe_forward(x_in, layer, sanitized_kwargs)
@@ -517,7 +528,6 @@ class OmniQuantizer:
             self.act_dict = [defaultdict(dict) for _ in range(len(self.modules))]
 
         print(f"OmniQuant: Starting weight optimization (Epochs={self.epochs})...")
-
         for idx in tqdm(range(len(self.modules)), desc="OmniQuant: Optimize Weights"):
             block = self.modules[idx]
             self.to_device(block, self.best_device)
@@ -575,8 +585,8 @@ class OmniQuantizer:
                     # Clear KV cache so each sample is processed independently (no past_key_value from previous iteration)
                     self._clear_block_kv_cache(block)
                     inp_gpu = inp.to(self.best_device)
-
                     kw = self._select_layer_kwargs(block, kw)
+
                     # Reuse sanitized keys, only update tensor values
                     kw_gpu = {}
                     for k, v in kw.items():
@@ -597,18 +607,26 @@ class OmniQuantizer:
             h2.remove()
 
             # Process collected attention inputs
-            if len(attn_inputs_list) > 0:
+            optimize_attn = len(attn_inputs_list) > 0
+            if optimize_attn:
                 # Concatenate on GPU, then move to CPU once
                 total_attn_in = torch.cat(attn_inputs_list, dim=0).to("cpu")
                 del attn_inputs_list
 
+                # Mixed-attention models such as Qwen3.5 are highly sensitive to
+                # attention-side rescaling. Keep the generic optimization path for
+                # other architectures only.
                 ln_attn = block.input_layernorm
                 robust_max_attn = self._get_robust_act_max(total_attn_in)
                 self._run_optimization(total_attn_in, attn_linears, ln_attn, robust_max_attn)
-                del total_attn_in, robust_max_attn
+                del robust_max_attn
+                del total_attn_in
+            else:
+                del attn_inputs_list
 
             # Process collected MLP inputs
-            if len(mlp_inputs_list) > 0:
+            optimize_mlp = len(mlp_inputs_list) > 0
+            if optimize_mlp:
                 # Concatenate on GPU, then move to CPU once
                 total_mlp_in = torch.cat(mlp_inputs_list, dim=0).to("cpu")
                 del mlp_inputs_list
@@ -618,6 +636,8 @@ class OmniQuantizer:
                 robust_max_mlp = self._get_robust_act_max(total_mlp_in)
                 self._run_optimization(total_mlp_in, fcs_mlp, ln_mlp, robust_max_mlp)
                 del total_mlp_in, robust_max_mlp
+            else:
+                del mlp_inputs_list
 
             self.clear_memory()
 
